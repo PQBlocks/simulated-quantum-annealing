@@ -81,6 +81,47 @@ samples, energies = sampler.sample_ising(h, J, P=16, num_sweeps=500)
 
 ---
 
+## Architecture
+
+```mermaid
+flowchart TD
+    WRAP["SQABenchmarkWrapper (sqa_benchmark_wrapper.py)"] --> SAMP["SimulatedQuantumAnnealingSampler.sample_ising (sqa_sampler.py)"]
+    SAMP --> ONE{"N == 1?"}
+    ONE -->|"Yes"| TRIV["Closed-form sign(-h[0]) fast path"]
+    ONE -->|"No"| VAL["_validate_inputs + symmetrize J_sym + auto-derive gamma_0"]
+    VAL --> INIT["Initialize P x N Trotter replica array s in {-1, +1}"]
+    INIT --> DISPATCH{"sqa_kernel importable?"}
+    DISPATCH -->|"Yes"| JIT["sqa_kernel._sqa_kernel_inner_loop (Numba @njit)"]
+    DISPATCH -->|"No"| FALL["_sqa_inner_loop (pure-Python fallback)"]
+    JIT --> OUT["Replica 0 state + _calculate_energy (Classical PIMC Solver)"]
+    FALL --> OUT
+    TRIV --> OUT
+```
+
+```mermaid
+sequenceDiagram
+    participant Caller as "Caller / SQABenchmarkWrapper"
+    participant Sampler as "SimulatedQuantumAnnealingSampler"
+    participant Kernel as "sqa_kernel._sqa_kernel_inner_loop"
+
+    Caller->>Sampler: sample_ising(h, J, num_sweeps, beta, gamma_0, gamma_f, P)
+    alt N == 1
+        Sampler-->>Caller: trivial optimal spin sign(-h[0])
+    else N > 1
+        Sampler->>Sampler: _validate_inputs, symmetrize J_sym, auto-derive gamma_0
+        Sampler->>Kernel: _sqa_kernel_inner_loop(s, h, J_sym, num_sweeps, beta, gamma_0, gamma_f, P)
+        loop t in num_sweeps, k in P, i in N
+            Kernel->>Kernel: gamma_t -> J_perp -> delta_S = (beta/P)*delta_E_prob + beta*delta_H_trotter
+            Kernel->>Kernel: Metropolis accept with exp clamp [-709.0, 709.0]
+        end
+        Kernel-->>Sampler: final replica array s (P x N)
+        Sampler->>Sampler: _calculate_energy(s[0], h, J_sym)
+        Sampler-->>Caller: final_samples, final_energies
+    end
+```
+
+---
+
 ## Fair Benchmarking Disclaimer
 
 When comparing SQA against classical simulated annealing (like D-Wave Neal) and constraint solvers (CP-SAT):
